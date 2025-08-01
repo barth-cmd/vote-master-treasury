@@ -194,3 +194,94 @@
     )
   )
 )
+
+;; Creates a new treasury proposal
+(define-public (submit-proposal
+    (proposal-title (string-ascii 256))
+    (funding-amount uint)
+    (recipient-address principal)
+    (voting-duration uint)
+  )
+  (begin
+    (try! (ensure-protocol-initialized))
+    ;; Input validation
+    (asserts! (> (len proposal-title) u0) ERR_INVALID_DESCRIPTION)
+    (asserts! (> funding-amount u0) ERR_ZERO_AMOUNT)
+    (asserts! (not (is-eq recipient-address (as-contract tx-sender)))
+      ERR_INVALID_TARGET
+    )
+    (asserts!
+      (and
+        (>= voting-duration MIN_PROPOSAL_DURATION)
+        (<= voting-duration MAX_PROPOSAL_DURATION)
+      )
+      ERR_INVALID_DURATION
+    )
+    (let (
+        (proposer-voting-power (unwrap! (map-get? governance-balances tx-sender) ERR_UNAUTHORIZED))
+        (new-proposal-id (+ (var-get active-proposal-counter) u1))
+      )
+      (asserts! (> proposer-voting-power u0) ERR_UNAUTHORIZED)
+      ;; Register new proposal
+      (map-set proposal-database new-proposal-id {
+        creator: tx-sender,
+        title: proposal-title,
+        requested-amount: funding-amount,
+        beneficiary: recipient-address,
+        expiration-height: (+ stacks-block-height voting-duration),
+        is-executed: false,
+        affirmative-votes: u0,
+        negative-votes: u0,
+      })
+      (var-set active-proposal-counter new-proposal-id)
+      (ok new-proposal-id)
+    )
+  )
+)
+
+;; Casts a vote on an active proposal
+(define-public (cast-vote
+    (proposal-id uint)
+    (support-proposal bool)
+  )
+  (begin
+    (try! (ensure-protocol-initialized))
+    (let (
+        (proposal-data (unwrap! (map-get? proposal-database proposal-id) ERR_PROPOSAL_NOT_FOUND))
+        (voter-power (compute-voting-power tx-sender))
+      )
+      (asserts! (> voter-power u0) ERR_UNAUTHORIZED)
+      (asserts! (< stacks-block-height (get expiration-height proposal-data))
+        ERR_PROPOSAL_EXPIRED
+      )
+      (asserts!
+        (is-none (map-get? voting-records {
+          proposal-id: proposal-id,
+          voter-address: tx-sender,
+        }))
+        ERR_ALREADY_VOTED
+      )
+      ;; Record the vote
+      (map-set voting-records {
+        proposal-id: proposal-id,
+        voter-address: tx-sender,
+      }
+        support-proposal
+      )
+      ;; Update vote tallies
+      (map-set proposal-database proposal-id
+        (merge proposal-data {
+          affirmative-votes: (if support-proposal
+            (+ (get affirmative-votes proposal-data) voter-power)
+            (get affirmative-votes proposal-data)
+          ),
+          negative-votes: (if support-proposal
+            (get negative-votes proposal-data)
+            (+ (get negative-votes proposal-data) voter-power)
+          ),
+        })
+      )
+      (ok true)
+    )
+  )
+)
