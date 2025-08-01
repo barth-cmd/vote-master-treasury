@@ -285,3 +285,63 @@
     )
   )
 )
+
+;; Executes an approved proposal
+(define-public (execute-approved-proposal (proposal-id uint))
+  (begin
+    (try! (ensure-protocol-initialized))
+    (let ((proposal-data (unwrap! (map-get? proposal-database proposal-id) ERR_PROPOSAL_NOT_FOUND)))
+      (asserts! (not (get is-executed proposal-data)) ERR_UNAUTHORIZED)
+      (asserts! (>= stacks-block-height (get expiration-height proposal-data))
+        ERR_PROPOSAL_EXPIRED
+      )
+      (asserts!
+        (> (get affirmative-votes proposal-data)
+          (get negative-votes proposal-data)
+        )
+        ERR_UNAUTHORIZED
+      )
+      ;; Execute treasury payment
+      (try! (as-contract (stx-transfer? (get requested-amount proposal-data) (as-contract tx-sender)
+        (get beneficiary proposal-data)
+      )))
+      ;; Mark proposal as executed
+      (map-set proposal-database proposal-id
+        (merge proposal-data { is-executed: true })
+      )
+      (ok true)
+    )
+  )
+)
+
+;; READ-ONLY QUERY FUNCTIONS
+
+;; Returns governance token balance for an account
+(define-read-only (get-governance-balance (account principal))
+  (ok (default-to u0 (map-get? governance-balances account)))
+)
+
+;; Returns total governance token supply
+(define-read-only (get-total-token-supply)
+  (ok (var-get total-token-supply))
+)
+
+;; Returns detailed proposal information
+(define-read-only (get-proposal-details (proposal-id uint))
+  (ok (map-get? proposal-database proposal-id))
+)
+
+;; Returns staking information for an account
+(define-read-only (get-staking-details (account principal))
+  (ok (map-get? staking-registry account))
+)
+
+;; Returns current protocol status
+(define-read-only (get-protocol-status)
+  (ok {
+    initialized: (var-get protocol-initialized),
+    total-proposals: (var-get active-proposal-counter),
+    total-supply: (var-get total-token-supply),
+    treasury-balance: (stx-get-balance (as-contract tx-sender)),
+  })
+)
