@@ -100,3 +100,97 @@
 (define-private (ensure-protocol-initialized)
   (ok (asserts! (var-get protocol-initialized) ERR_NOT_INITIALIZED))
 )
+
+;; Calculates user's voting power based on staked tokens
+(define-private (compute-voting-power (user-address principal))
+  (default-to u0 (map-get? governance-balances user-address))
+)
+
+;; Secure token transfer between accounts
+(define-private (execute-token-transfer
+    (from principal)
+    (to principal)
+    (amount uint)
+  )
+  (let (
+      (sender-balance (default-to u0 (map-get? governance-balances from)))
+      (receiver-balance (default-to u0 (map-get? governance-balances to)))
+    )
+    (asserts! (>= sender-balance amount) ERR_INSUFFICIENT_BALANCE)
+    (map-set governance-balances from (- sender-balance amount))
+    (map-set governance-balances to (+ receiver-balance amount))
+    (ok true)
+  )
+)
+
+;; Creates new governance tokens
+(define-private (mint-governance-tokens
+    (recipient principal)
+    (amount uint)
+  )
+  (let ((current-balance (default-to u0 (map-get? governance-balances recipient))))
+    (map-set governance-balances recipient (+ current-balance amount))
+    (var-set total-token-supply (+ (var-get total-token-supply) amount))
+    (ok true)
+  )
+)
+
+;; Destroys governance tokens
+(define-private (burn-governance-tokens
+    (holder principal)
+    (amount uint)
+  )
+  (let ((current-balance (default-to u0 (map-get? governance-balances holder))))
+    (asserts! (>= current-balance amount) ERR_INSUFFICIENT_BALANCE)
+    (map-set governance-balances holder (- current-balance amount))
+    (var-set total-token-supply (- (var-get total-token-supply) amount))
+    (ok true)
+  )
+)
+
+;; PUBLIC PROTOCOL FUNCTIONS
+
+;; Initializes the VoteMaster Treasury protocol
+(define-public (initialize-protocol)
+  (begin
+    (asserts! (verify-contract-owner) ERR_OWNER_ONLY)
+    (asserts! (not (var-get protocol-initialized)) ERR_ALREADY_INITIALIZED)
+    (var-set protocol-initialized true)
+    (ok true)
+  )
+)
+
+;; Stakes STX tokens to receive governance tokens
+(define-public (stake-tokens (stake-amount uint))
+  (begin
+    (try! (ensure-protocol-initialized))
+    (asserts! (>= stake-amount (var-get minimum-stake-amount)) ERR_BELOW_MINIMUM)
+    ;; Execute STX transfer to treasury
+    (try! (stx-transfer? stake-amount tx-sender (as-contract tx-sender)))
+    ;; Update staking registry
+    (map-set staking-registry tx-sender {
+      staked-amount: stake-amount,
+      unlock-height: (+ stacks-block-height (var-get stake-lock-duration)),
+      reward-checkpoint: stacks-block-height,
+    })
+    ;; Mint equivalent governance tokens
+    (mint-governance-tokens tx-sender stake-amount)
+  )
+)
+
+;; Unstakes tokens and withdraws STX
+(define-public (unstake-tokens (withdrawal-amount uint))
+  (begin
+    (try! (ensure-protocol-initialized))
+    (let ((staking-info (unwrap! (map-get? staking-registry tx-sender) ERR_UNAUTHORIZED)))
+      (asserts! (>= stacks-block-height (get unlock-height staking-info))
+        ERR_LOCKED_PERIOD
+      )
+      (asserts! (> withdrawal-amount u0) ERR_INVALID_AMOUNT)
+      ;; Burn governance tokens
+      (try! (burn-governance-tokens tx-sender withdrawal-amount))
+      ;; Return STX to user
+      (as-contract (stx-transfer? withdrawal-amount (as-contract tx-sender) tx-sender))
+    )
+  )
+)
